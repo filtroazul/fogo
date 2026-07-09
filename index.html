@@ -75,20 +75,55 @@ function mixA(a,b,t,al){ return 'rgba('+Math.round(lerp(a[0],b[0],t))+','+Math.r
 const UI='rgba(255,226,178,';
 
 /* ---------- áudio ---------- */
-let audio=null, actx=null, muted=false, fallbackOn=false;
+let audio=null, actx=null, muted=false, fallbackOn=false, musicGain=null, audioNeedsKick=false;
+// cria o AudioContext e o destrava DENTRO de um toque (o iphone exige isso)
+function ensureCtx(){
+  if(!actx){ try{ actx=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ return null; } }
+  if(actx && actx.state==='suspended'){ try{ actx.resume(); }catch(e){} }
+  return actx;
+}
 function startAudio(){
+  ensureCtx();
   try{
-    audio=new Audio('musica.mp3'); audio.loop=true; audio.preload='auto'; audio.volume=0.0;
+    audio=new Audio('musica.mp3'); audio.loop=true; audio.preload='auto';
+    audio.setAttribute('playsinline',''); audio.setAttribute('webkit-playsinline','');
+    // roteia a música pelo WebAudio: no iphone isso faz o volume funcionar de verdade
+    // (o <audio> puro ignora .volume no ios) e ignora o botão de silencioso lateral
+    if(actx){
+      try{
+        musicGain=actx.createGain(); musicGain.gain.value=0.0001; musicGain.connect(actx.destination);
+        actx.createMediaElementSource(audio).connect(musicGain);
+        const now=actx.currentTime;
+        musicGain.gain.setValueAtTime(0.0001, now);
+        musicGain.gain.exponentialRampToValueAtTime(muted?0.0001:0.85, now+3);
+      }catch(e){ audio.volume=muted?0:0.85; }
+    } else {
+      audio.volume=muted?0:0.85;
+    }
     const p=audio.play();
-    if(p&&p.catch) p.catch(()=>synthAmbient());
-    let v=0; const fi=setInterval(()=>{v=Math.min(0.85,v+0.03); if(audio)audio.volume=muted?0:v; if(v>=0.85)clearInterval(fi);},90);
+    if(p&&p.catch) p.catch(()=>{ audioNeedsKick=true; }); // destrava no próximo toque
     audio.addEventListener('error',synthAmbient,{once:true});
   }catch(e){ synthAmbient(); }
 }
+// se o play falhou no primeiro toque (autoplay bloqueado), tenta de novo a cada toque
+function kickAudio(){
+  const c=ensureCtx();
+  if(audioNeedsKick && audio){
+    const p=audio.play();
+    if(p&&p.then) p.then(()=>{
+      audioNeedsKick=false;
+      if(musicGain&&c){ const n=c.currentTime; musicGain.gain.cancelScheduledValues(n);
+        musicGain.gain.setValueAtTime(Math.max(0.0001,musicGain.gain.value),n);
+        musicGain.gain.exponentialRampToValueAtTime(muted?0.0001:0.85,n+1.5); }
+    }).catch(()=>{});
+  }
+}
+document.addEventListener('touchend', kickAudio, {passive:true});
+document.addEventListener('pointerup', kickAudio, {passive:true});
 function synthAmbient(){
   if(fallbackOn) return; fallbackOn=true;
   try{
-    actx=new (window.AudioContext||window.webkitAudioContext)();
+    ensureCtx(); if(!actx) return;
     const g=actx.createGain(); g.gain.value=muted?0:0.05; g.connect(actx.destination);
     const lp=actx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=560; lp.connect(g);
     [98,146.8,196,293.7].forEach((f,i)=>{
@@ -116,7 +151,12 @@ function playStrike(){ // som do golpe (fallback synth)
     const ng=actx.createGain(); ng.gain.value=0.25; src.connect(bp); bp.connect(ng); ng.connect(actx.destination); src.start(now);
   }catch(e){}
 }
-function setMute(m){ muted=m; if(audio)audio.volume=m?0:0.85; if(window._ambGain)window._ambGain.gain.value=m?0:0.05; }
+function setMute(m){ muted=m;
+  if(musicGain&&actx){ const n=actx.currentTime; musicGain.gain.cancelScheduledValues(n);
+    musicGain.gain.setValueAtTime(Math.max(0.0001,musicGain.gain.value),n);
+    musicGain.gain.exponentialRampToValueAtTime(m?0.0001:0.85, n+0.25); }
+  else if(audio){ audio.volume=m?0:0.85; }
+  if(window._ambGain)window._ambGain.gain.value=m?0:0.05; }
 
 /* ============================================================
    ESTADO
